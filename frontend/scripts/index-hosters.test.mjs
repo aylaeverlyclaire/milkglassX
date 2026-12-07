@@ -16,6 +16,8 @@ import {
   selectEpisodesToIndex,
   hasCompleteResolutionSet,
   mergeEpisodeHostersBalanced,
+  isAnimeCoverageComplete,
+  selectIncrementalCatalogQueue,
 } from './index-hosters.mjs';
 
 test('scoreTitleMatch matches exact and sub-indo variants while rejecting wrong format/season/part', () => {
@@ -345,4 +347,21 @@ test('hasCompleteResolutionSet enforces all 3 resolutions (480p, 720p, 1080p) an
 
   const fullSeason = Array.from({ length: 24 }, (_, i) => ({ ep: i + 1, url: `https://x/ep-${i + 1}` }));
   assert.equal(selectEpisodesToIndex(fullSeason, 500).length, 24);
+});
+
+test('selectIncrementalCatalogQueue skips anime with complete 480p+720p+1080p episodes and advances cumulatively', () => {
+  const nowSec = 1_800_000_000;
+  const completeFresh = { id: 1, title: 'Frieren', episodes_total: 28, complete_res_eps: 28, hoster_synced_at: nowSec - 3600 };
+  const missingEps = { id: 2, title: 'Solo Leveling', episodes_total: 12, complete_res_eps: 2, hoster_synced_at: nowSec - 3600 };
+  const staleComplete = { id: 3, title: 'Dandadan', episodes_total: 12, complete_res_eps: 12, hoster_synced_at: nowSec - 8 * 86400 };
+  const unindexed = { id: 4, title: 'Bocchi', episodes_total: 12, complete_res_eps: 0, hoster_synced_at: 0 };
+
+  assert.equal(isAnimeCoverageComplete(completeFresh, nowSec), true);
+  assert.equal(isAnimeCoverageComplete(missingEps, nowSec), false);
+  assert.equal(isAnimeCoverageComplete(staleComplete, nowSec), false);
+  assert.equal(isAnimeCoverageComplete(unindexed, nowSec), false);
+
+  const { queue, skippedComplete } = selectIncrementalCatalogQueue([completeFresh, missingEps, staleComplete, unindexed], { nowSec });
+  assert.equal(skippedComplete, 1);
+  assert.deepEqual(queue.map((a) => a.id), [2, 3, 4]);
 });

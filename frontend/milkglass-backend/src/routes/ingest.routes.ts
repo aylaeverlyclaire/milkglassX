@@ -373,18 +373,53 @@ function normalizeHosterTitleKey(title: string): string {
 
 ingestRoutes.get('/catalog-list', async (c) => {
   await ensureCuratedCatalogPatchApplied(c.env.DB);
-  const { results } = await c.env.DB.prepare(
-    `SELECT id, title, title_alt, synonyms_json, status, popularity, episodes_total, score, poster_url, genres_json, has_live_source, source_urls_json
-     FROM animes
-     WHERE has_live_source = 1
-       AND episodes_total <= ?1
-       AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%')
-     ORDER BY popularity DESC
-     LIMIT 8000`
-  )
-    .bind(MAX_ALLOWED_EPISODES)
-    .all<Record<string, unknown>>();
-  const filtered = (results ?? []).filter((r) => !isExcludedAnimeRecord(r));
+  const [animeRes, coverageRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, title, title_alt, synonyms_json, status, popularity, episodes_total, score, poster_url, genres_json, has_live_source, source_urls_json
+       FROM animes
+       WHERE has_live_source = 1
+         AND episodes_total <= ?1
+         AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%')
+       ORDER BY popularity DESC
+       LIMIT 8000`
+    )
+      .bind(MAX_ALLOWED_EPISODES)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT anime_id,
+              COUNT(DISTINCT episode_number) AS indexed_eps,
+              COUNT(DISTINCT CASE WHEN quality = '1080p' THEN episode_number END) AS eps_1080,
+              COUNT(DISTINCT CASE WHEN quality = '720p' THEN episode_number END) AS eps_720,
+              COUNT(DISTINCT CASE WHEN quality = '480p' THEN episode_number END) AS eps_480,
+              MAX(last_verified_at) AS hoster_synced_at
+       FROM episode_hosters
+       WHERE is_live = 1
+       GROUP BY anime_id`
+    )
+      .all<{ anime_id: number; indexed_eps: number; eps_1080: number; eps_720: number; eps_480: number; hoster_synced_at: number }>()
+      .catch(() => ({ results: [] })),
+  ]);
+  const covMap = new Map<number, { indexed_eps: number; eps_1080: number; eps_720: number; eps_480: number; hoster_synced_at: number }>();
+  for (const row of coverageRes.results ?? []) {
+    covMap.set(Number(row.anime_id), row);
+  }
+  const filtered = (animeRes.results ?? [])
+    .filter((r) => !isExcludedAnimeRecord(r))
+    .map((r) => {
+      const cov = covMap.get(Number(r.id));
+      const eps1080 = Number(cov?.eps_1080 ?? 0);
+      const eps720 = Number(cov?.eps_720 ?? 0);
+      const eps480 = Number(cov?.eps_480 ?? 0);
+      return {
+        ...r,
+        indexed_eps: Number(cov?.indexed_eps ?? 0),
+        eps_1080: eps1080,
+        eps_720: eps720,
+        eps_480: eps480,
+        complete_res_eps: Math.min(eps1080, eps720, eps480),
+        hoster_synced_at: Number(cov?.hoster_synced_at ?? 0),
+      };
+    });
   return c.json({ status: 'ok', count: filtered.length, data: filtered });
 });
 
@@ -393,7 +428,7 @@ const syncHostersSchema = z.object({
     .array(
       z.object({
         anime_id: z.number().int().positive(),
-        title: z.string().trim().min(1).max(200),
+        title: z.string().trim().min(1).max(550),
         title_alt: z.string().trim().max(200).nullable().optional(),
         episodes_total: z.number().int().min(0).max(5000).optional(),
         is_completed: z.boolean().optional(),

@@ -571,6 +571,29 @@ export function hasCompleteResolutionSet(hosters) {
   return REQUIRED_RESOLUTIONS.every((q) => covered.has(q));
 }
 
+export function isAnimeCoverageComplete(anime, nowSec = Math.floor(Date.now() / 1000), maxAgeSec = 7 * 86400) {
+  const syncedAt = Number(anime?.hoster_synced_at ?? 0);
+  if (!syncedAt || nowSec - syncedAt > maxAgeSec) return false;
+  const totalEps = Number(anime?.episodes_total ?? 0);
+  const completeRes = Number(anime?.complete_res_eps ?? 0);
+  const targetEps = totalEps > 0 ? totalEps : 1;
+  return completeRes >= targetEps;
+}
+
+export function selectIncrementalCatalogQueue(prioritized, { forceFullReindex = false, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  if (forceFullReindex) return { queue: prioritized, skippedComplete: 0 };
+  const incomplete = [];
+  let skippedComplete = 0;
+  for (const anime of prioritized) {
+    if (isAnimeCoverageComplete(anime, nowSec)) {
+      skippedComplete++;
+    } else {
+      incomplete.push(anime);
+    }
+  }
+  return { queue: incomplete, skippedComplete };
+}
+
 export function mergeEpisodeHostersBalanced(existing, incoming, maxPerQuality = 6, maxTotal = 24) {
   const combined = [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])];
   const seenUrl = new Set();
@@ -777,10 +800,13 @@ async function main() {
   const allCatalog = rawCatalog.filter((a) => !isExcludedCatalogAnime(a?.title, a?.episodes_total, a?.source_urls_json || a?.source_urls));
   const shardTotal = Math.max(1, Number.parseInt(process.env.SHARD_TOTAL || '1', 10) || 1);
   const shardIndex = Math.max(0, Math.min(shardTotal - 1, Number.parseInt(process.env.SHARD_INDEX || '0', 10) || 0));
-  const prioritized = prioritizePopularCatalog(allCatalog, maxAnimes, popularOnly, parseTitleMeta, extractMatchableTitles);
-  const catalog = shardTotal > 1 ? prioritized.filter((_, idx) => idx % shardTotal === shardIndex) : prioritized;
+  const forceFullReindex = /^(1|true|yes)$/i.test(String(process.env.FORCE_FULL_REINDEX || '').trim());
+  const prioritizedAll = prioritizePopularCatalog(allCatalog, maxAnimes, popularOnly, parseTitleMeta, extractMatchableTitles);
+  const { queue: deltaQueue, skippedComplete } = selectIncrementalCatalogQueue(prioritizedAll, { forceFullReindex });
+  const activeQueue = deltaQueue.length > 0 ? deltaQueue : prioritizedAll;
+  const catalog = shardTotal > 1 ? activeQueue.filter((_, idx) => idx % shardTotal === shardIndex) : activeQueue;
   console.log(
-    `Catalog queue: ${catalog.length}/${prioritized.length} anime (shard ${shardIndex + 1}/${shardTotal}, Top-${POPULAR_PRIORITY_TITLES.length} popular prioritized, popularOnly=${popularOnly})`
+    `Catalog queue: ${catalog.length}/${activeQueue.length} incomplete anime (skippedComplete=${skippedComplete}, shard ${shardIndex + 1}/${shardTotal}, Top-${POPULAR_PRIORITY_TITLES.length} popular prioritized, popularOnly=${popularOnly})`
   );
   const sourcesMap = new Map((srcJson.sources || []).map((s) => [s.id, s.base_url]));
   const ylBase = (sourcesMap.get('ylnime') || 'https://ylnime.com').replace(/\/+$/, '');
@@ -1045,7 +1071,8 @@ async function main() {
       };
       if (exportFile) exportedEntries.push(payloadItem);
       batchBuffer.push(payloadItem);
-      if (batchBuffer.length >= 6) {
+      const bufferedEps = batchBuffer.reduce((sum, it) => sum + (it.episodes?.length || 0), 0);
+      if (batchBuffer.length >= 6 || bufferedEps >= 100) {
         await flushBatch(false);
       }
     }
