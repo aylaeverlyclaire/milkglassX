@@ -276,7 +276,7 @@ test('parseYlnimeEpisodes recognizes Episode Movie with al-149330-1 and inline s
   const hosters = parseEpisodeHostersFromHtml(epHtml, eps[0].url, 'ylnime');
   const urls = hosters.map((h) => h.url);
   assert.ok(urls.includes('https://cdn.animeverse.example/hls/mayuri-480p.m3u8'));
-  assert.ok(urls.includes('https://pixeldrain.com/u/Mayuri720'));
+  assert.ok(urls.includes('https://pixeldrain.com/api/file/Mayuri720'));
 });
 
 test('parseEpisodeHostersFromHtml mengekstrak const streams JSON YLnime dengan slash ter-escape', () => {
@@ -364,4 +364,21 @@ test('selectIncrementalCatalogQueue skips anime with complete 480p+720p+1080p ep
   const { queue, skippedComplete } = selectIncrementalCatalogQueue([completeFresh, missingEps, staleComplete, unindexed], { nowSec });
   assert.equal(skippedComplete, 1);
   assert.deepEqual(queue.map((a) => a.id), [2, 3, 4]);
+});
+
+test('parseEpisodeHostersFromHtml tetap memanen link Pixeldrain 480p & 1080p meski 720p sudah ada di streams JSON', () => {
+  const html = `
+    <script>const streams = [{"reso":"720p","link":"https:\\/\\/s3.animeverse.id\\/ro\\/ep1-720p.mp4"}];</script>
+    <div class="dl-box">
+      <span>480p</span> <a href="https://pixeldrain.com/u/Ep1480p">Pixeldrain 480p</a>
+      <span>1080p</span> <a href="https://pixeldrain.com/u/Ep11080p">Pixeldrain 1080p</a>
+    </div>
+  `;
+  const hosters = parseEpisodeHostersFromHtml(html, 'https://ylnime.com/?series=test&episode=1', 'ylnime');
+  const qs = new Set(hosters.map((h) => h.quality));
+  assert.ok(qs.has('480p'));
+  assert.ok(qs.has('720p'));
+  assert.ok(qs.has('1080p'));
+  assert.ok(hosters.some((h) => h.url === 'https://pixeldrain.com/api/file/Ep1480p'));
+  assert.ok(hosters.some((h) => h.url === 'https://pixeldrain.com/api/file/Ep11080p'));
 });

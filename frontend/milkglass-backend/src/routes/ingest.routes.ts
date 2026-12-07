@@ -15,6 +15,7 @@ import {
   purgeSourcesCache,
 } from '../middleware/edgeCache';
 import { AppBindings } from '../index';
+import { isAcceptableDirect } from '../utils/directMedia';
 import { SOURCE_ID_SCHEMA } from '../utils/sources';
 import {
   MAX_ALLOWED_EPISODES,
@@ -373,7 +374,7 @@ function normalizeHosterTitleKey(title: string): string {
 
 ingestRoutes.get('/catalog-list', async (c) => {
   await ensureCuratedCatalogPatchApplied(c.env.DB);
-  const [animeRes, coverageRes] = await Promise.all([
+  const [animeRes, coverageRes, completeRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT id, title, title_alt, synonyms_json, status, popularity, episodes_total, score, poster_url, genres_json, has_live_source, source_urls_json
        FROM animes
@@ -398,15 +399,33 @@ ingestRoutes.get('/catalog-list', async (c) => {
     )
       .all<{ anime_id: number; indexed_eps: number; eps_1080: number; eps_720: number; eps_480: number; hoster_synced_at: number }>()
       .catch(() => ({ results: [] })),
+    c.env.DB.prepare(
+      `SELECT anime_id, COUNT(*) AS complete_res_eps
+       FROM (
+         SELECT anime_id, episode_number
+         FROM episode_hosters
+         WHERE is_live = 1 AND quality IN ('480p', '720p', '1080p')
+         GROUP BY anime_id, episode_number
+         HAVING COUNT(DISTINCT quality) = 3
+       )
+       GROUP BY anime_id`
+    )
+      .all<{ anime_id: number; complete_res_eps: number }>()
+      .catch(() => ({ results: [] })),
   ]);
   const covMap = new Map<number, { indexed_eps: number; eps_1080: number; eps_720: number; eps_480: number; hoster_synced_at: number }>();
   for (const row of coverageRes.results ?? []) {
     covMap.set(Number(row.anime_id), row);
   }
+  const completeMap = new Map<number, number>();
+  for (const row of completeRes.results ?? []) {
+    completeMap.set(Number(row.anime_id), Number(row.complete_res_eps ?? 0));
+  }
   const filtered = (animeRes.results ?? [])
     .filter((r) => !isExcludedAnimeRecord(r))
     .map((r) => {
-      const cov = covMap.get(Number(r.id));
+      const aid = Number(r.id);
+      const cov = covMap.get(aid);
       const eps1080 = Number(cov?.eps_1080 ?? 0);
       const eps720 = Number(cov?.eps_720 ?? 0);
       const eps480 = Number(cov?.eps_480 ?? 0);
@@ -416,7 +435,7 @@ ingestRoutes.get('/catalog-list', async (c) => {
         eps_1080: eps1080,
         eps_720: eps720,
         eps_480: eps480,
-        complete_res_eps: Math.min(eps1080, eps720, eps480),
+        complete_res_eps: completeMap.get(aid) ?? 0,
         hoster_synced_at: Number(cov?.hoster_synced_at ?? 0),
       };
     });
@@ -466,6 +485,7 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
   const now = Math.floor(Date.now() / 1000);
   let upserted = 0;
   let skippedExcluded = 0;
+  let skippedInvalidUrl = 0;
   const touchedAnimeIds = new Set<number>();
   const animeMetaUpdates = new Map<number, { episodesTotal: number; isCompleted: boolean }>();
 
@@ -501,7 +521,10 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
     }
     for (const epEntry of item.episodes) {
       for (const h of epEntry.hosters) {
-        if (!h.url.startsWith('https://') && !h.url.startsWith('http://')) continue;
+        if (!isAcceptableDirect({ hoster: h.hoster, direct_url: h.url })) {
+          skippedInvalidUrl++;
+          continue;
+        }
         stmts.push(
           c.env.DB.prepare(
             `INSERT INTO episode_hosters
@@ -550,6 +573,26 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
          SET has_live_source = CASE WHEN ?2 > ${MAX_ALLOWED_EPISODES} THEN 0 ELSE 1 END,
              episodes_total = CASE WHEN ?2 > episodes_total THEN ?2 ELSE episodes_total END,
              status = CASE WHEN ?3 = 1 THEN 2 ELSE status END,
+             farmed_complete_eps = COALESCE((
+               SELECT COUNT(*) FROM (
+                 SELECT eh.episode_number
+                 FROM episode_hosters eh
+                 WHERE eh.anime_id = ?1
+                   AND eh.is_live = 1
+                   AND eh.quality IN ('480p', '720p', '1080p')
+                 GROUP BY eh.episode_number
+                 HAVING COUNT(DISTINCT eh.quality) = 3
+               )
+             ), 0),
+             has_complete_farmed = CASE WHEN ?2 <= ${MAX_ALLOWED_EPISODES} AND EXISTS (
+               SELECT 1
+               FROM episode_hosters eh
+               WHERE eh.anime_id = ?1
+                 AND eh.is_live = 1
+                 AND eh.quality IN ('480p', '720p', '1080p')
+               GROUP BY eh.episode_number
+               HAVING COUNT(DISTINCT eh.quality) = 3
+             ) THEN 1 ELSE 0 END,
              updated_at = ?4
          WHERE id = ?1
            AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%')`
@@ -562,8 +605,10 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
     try {
       await c.env.DB.prepare(
         `UPDATE animes
-         SET has_live_source = 0
-         WHERE has_live_source != 0
+         SET has_live_source = 0,
+             has_complete_farmed = 0,
+             farmed_complete_eps = 0
+         WHERE (has_live_source != 0 OR has_complete_farmed != 0)
            AND (episodes_total > ${MAX_ALLOWED_EPISODES}
              OR source_urls_json IS NULL
              OR (source_urls_json NOT LIKE '%"ylnime"%' AND source_urls_json NOT LIKE '%"otakudesu"%'))`
@@ -583,6 +628,7 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
     ...(upsertStats.lastError ? { warning: upsertStats.lastError.slice(0, 160) } : {}),
     touched_animes: touchedAnimeIds.size,
     skipped_excluded: skippedExcluded,
+    skipped_invalid_url: skippedInvalidUrl,
     reconciled: reconcile,
   });
 });
