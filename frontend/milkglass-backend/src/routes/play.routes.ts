@@ -304,11 +304,35 @@ type StoredDirect = {
   is_hls: boolean;
 };
 
-export function isAcceptableDirect(c: { hoster: string; direct_url: string }): boolean {
-  if (c.hoster && BLACKLISTED_HOSTER_LABEL_RE.test(c.hoster)) return false;
-  const u = isSafePublicHttpsUrl(c.direct_url);
+const EMBED_OR_MIRROR_HOST_RE =
+  /(?:^|\.)(?:desustream|odstream|ondesu|ondesuh|otakuwatch|icefile\.web\.id|filemoon|vidhide|streamruby|rubyvidhub|streamwish|mp4upload|otakudesu|ylnime|blogger\.com|youtube\.com|youtu\.be)/i;
+const EMBED_OR_MIRROR_PATH_RE =
+  /(?:\/embed\/|\/view\/|\/safelink\/|\/dstream\/|\/video\.g(?:$|\?)|\.(?:php|html|htm)(?:$|\?))/i;
+
+export function isDirectMediaUrl(rawUrl: string): boolean {
+  const u = isSafePublicHttpsUrl(rawUrl);
   if (!u) return false;
-  return matchesDomainList(u.hostname, IP_AGNOSTIC_HOSTER_DOMAINS);
+  const host = u.hostname.toLowerCase();
+  const pathname = u.pathname.toLowerCase();
+  if (EMBED_OR_MIRROR_HOST_RE.test(host)) return false;
+  if (EMBED_OR_MIRROR_PATH_RE.test(pathname)) return false;
+  if (/(?:^|\.)(?:pixeldrain\.(?:com|net|lu)|pdrain\.com)$/i.test(host)) {
+    return /^\/api\/file\/[A-Za-z0-9_-]+/i.test(u.pathname);
+  }
+  if (/(?:^|\.)(?:gofile\.io|filedon\.co|buzzheavier\.com)$/i.test(host)) {
+    return /\.(?:mp4|mkv|m3u8|webm)$/i.test(pathname);
+  }
+  if (!matchesDomainList(host, IP_AGNOSTIC_HOSTER_DOMAINS)) return false;
+  return (
+    /\.(?:mp4|mkv|m3u8|webm)$/i.test(pathname) ||
+    /(?:^|\.)(?:r2\.dev|r2\.cloudflarestorage\.com|animeverse\.id|animekita\.org|googleusercontent\.com)$/i.test(host)
+  );
+}
+
+export function isAcceptableDirect(c: { hoster: string; direct_url: string }): boolean {
+  const hoster = (c.hoster || '').trim();
+  if (hoster && (BLACKLISTED_HOSTER_LABEL_RE.test(hoster) || /^embed\b/i.test(hoster))) return false;
+  return isDirectMediaUrl(c.direct_url);
 }
 
 playRoutes.post('/direct', zValidator('json', directBodySchema), async (c) => {
@@ -401,6 +425,11 @@ function pixeldrainToDirectApi(url: string): string | null {
   return m ? `https://pixeldrain.com/api/file/${m[1]}` : null;
 }
 
+/**
+ * Promosi otomatis kandidat episode_hosters / play_hints yang sudah berupa stream CDN langsung
+ * (s3.animeverse.id, animekita.org, r2.dev, blogger.googleusercontent.com, atau Pixeldrain API)
+ * menjadi direct_candidates agar klien Android langsung mengambil jalur 0-hop instant direct (<2 detik).
+ */
 function promoteDirectFromHints(hints: StoredHint[], existingDirect: StoredDirect[] | null): StoredDirect[] {
   const out: StoredDirect[] = [...(existingDirect ?? [])];
   const seen = new Set<string>(out.map((d) => `${d.quality}|${d.direct_url}`));
@@ -445,6 +474,10 @@ function promoteDirectFromHints(hints: StoredHint[], existingDirect: StoredDirec
   return out;
 }
 
+/**
+ * Menginterpolasi URL objek S3 `s3.animeverse.id/mp4/series_{sid}/{qual}/ep_{id}/{file}.mp4`
+ * dari episode sibling untuk episode target & multi-resolusi (1080p, 720p, 480p).
+ */
 function interpolateS3AnimeverseCandidates(
   siblingUrl: string,
   siblingEp: number,
@@ -517,6 +550,12 @@ async function probeS3VideoStreamOnEdge(url: string, referer: string, timeoutMs 
   }
 }
 
+/**
+ * Resolusi Sibling Episode S3/CDN di Cloudflare Edge (<650ms):
+ * Ketika episode `ep` belum ada di D1 `episode_hosters`, ambil episode sibling terdekat dari anime yang sama
+ * di `episode_hosters`, interpolasi URL `s3.animeverse.id` lintas 1080p/720p/480p, verifikasi byte-range
+ * secara paralel dalam <650ms, dan simpan otomatis ke D1 di latar belakang.
+ */
 async function resolveSiblingEpisodeOnEdge(
   rdb: D1ReadClient,
   writeDb: D1Database,
@@ -726,6 +765,7 @@ playRoutes.get(
   async (c) => {
     const { anime_id, title, ep, q } = c.req.valid('query');
 
+    // 1) Jalur cepat dari D1 (tanpa scrape, tanpa Cloudflare-challenge): URL direct terverifikasi + multi-hoster katalog + hint.
     const rdb = readDb(c.env);
     const [direct, indexedHosters, hinted, globalStats] = await Promise.all([
       lookupDirect(rdb, title, ep),
@@ -770,6 +810,7 @@ playRoutes.get(
       });
     }
 
+    // 2) Jalur cepat Sibling Episode S3/CDN Interpolation (<650ms) untuk episode yang belum diindeks cron
     const edgeLive = await resolveSiblingEpisodeOnEdge(rdb, c.env.DB, title, ep, anime_id, c.executionCtx);
     if (edgeLive.direct.length > 0 || edgeLive.hints.length > 0) {
       const hosterScores: Record<string, number> = {};
@@ -909,6 +950,7 @@ playRoutes.post(
   }
 );
 
+// Wave 2: Per-ASN Hoster Telemetry (hemat D1 Free Plan)
 const TELEMETRY_WRITE_COOLDOWN_SEC = 45;
 const TELEMETRY_MIN_TTFF_MS = 50;
 const TELEMETRY_MAX_TTFF_MS = 15_000;
@@ -998,6 +1040,7 @@ playRoutes.post(
   '/telemetry',
   zValidator('json', telemetryBodySchema),
   async (c) => {
+
     const { hoster, ok, ttff_ms } = c.req.valid('json');
     const asn = getClientAsn(c);
     const normHoster = normalizeHosterKey(hoster);
@@ -1279,6 +1322,11 @@ const resolveBatchSchema = z.object({
     .max(12),
 });
 
+/**
+ * Batch Speculative Pre-Resolve:
+ * Menerima hingga 12 episode sekaligus (HomeScreen Continue Watching + DetailScreen surround episodes)
+ * dan menjawab seluruhnya dari D1 dalam 1 HTTP round-trip (<100ms).
+ */
 playRoutes.post(
   '/resolve-batch',
   rateLimit(40, 60),
