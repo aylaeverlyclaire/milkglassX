@@ -25,8 +25,8 @@ const EXCLUDED_ID_FILTER =
   CURATED_EXCLUDED_IDS_SQL_LIST.length > 0 ? ` AND id NOT IN (${CURATED_EXCLUDED_IDS_SQL_LIST})` : '';
 const EXCLUDED_ID_FILTER_A =
   CURATED_EXCLUDED_IDS_SQL_LIST.length > 0 ? ` AND a.id NOT IN (${CURATED_EXCLUDED_IDS_SQL_LIST})` : '';
-const CATALOG_SOURCE_FILTER = `(has_live_source = 1 AND episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER} AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%'))`;
-const CATALOG_SOURCE_FILTER_A = `(a.has_live_source = 1 AND a.episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER_A} AND (a.source_urls_json LIKE '%"ylnime"%' OR a.source_urls_json LIKE '%"otakudesu"%'))`;
+const CATALOG_SOURCE_FILTER = `(has_live_source = 1 AND has_complete_farmed = 1 AND episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER} AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%'))`;
+const CATALOG_SOURCE_FILTER_A = `(a.has_live_source = 1 AND a.has_complete_farmed = 1 AND a.episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER_A} AND (a.source_urls_json LIKE '%"ylnime"%' OR a.source_urls_json LIKE '%"otakudesu"%'))`;
 
 const DEFAULT_ENGINE_RULES = {
   otakudesu: { search_path: '/?s={q}&post_type=anime', selectors: { search_item: 'ul.chivsrc > li', search_link: 'h2 > a[href]', episode_box: 'div.episodelist', episode_link: 'ul li a[href]', download_block: 'div.download ul', download_row: 'li', quality_text: 'strong', size_text: 'i', hoster_link: 'a[href]', ajax_nonce_action: 'aa1208d27f29ca340c92c66d1926f13f', ajax_mirror_action: '2a3505c93b0035d3f455df82bf976b84' } },
@@ -388,10 +388,29 @@ catalogRoutes.get(
       db.prepare(`SELECT * FROM animes WHERE id = ?1 AND ${CATALOG_SOURCE_FILTER}`).bind(id),
       db
         .prepare(
-          `SELECT id, anime_id, episode_number, name, op_start, op_end, ed_start, ed_end, created_at, updated_at
-           FROM episodes
-           WHERE anime_id = ?1
-           ORDER BY episode_number DESC`
+          `SELECT
+             COALESCE(e.id, (?1 * 10000 + eh.episode_number)) AS id,
+             ?1 AS anime_id,
+             eh.episode_number AS episode_number,
+             COALESCE(e.name, 'Episode ' || eh.episode_number) AS name,
+             e.op_start,
+             e.op_end,
+             e.ed_start,
+             e.ed_end,
+             COALESCE(e.created_at, eh.last_verified_at) AS created_at,
+             COALESCE(e.updated_at, eh.last_verified_at) AS updated_at
+           FROM (
+             SELECT episode_number, MAX(last_verified_at) AS last_verified_at
+             FROM episode_hosters
+             WHERE anime_id = ?1
+               AND is_live = 1
+               AND quality IN ('480p', '720p', '1080p')
+             GROUP BY episode_number
+             HAVING COUNT(DISTINCT quality) = 3
+           ) eh
+           LEFT JOIN episodes e
+             ON e.anime_id = ?1 AND e.episode_number = eh.episode_number
+           ORDER BY eh.episode_number DESC`
         )
         .bind(id),
     ]);

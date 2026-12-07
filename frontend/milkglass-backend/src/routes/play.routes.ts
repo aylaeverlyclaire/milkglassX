@@ -6,6 +6,18 @@ import { z } from 'zod';
 import { edgeCache, purgePlayResolveCache } from '../middleware/edgeCache';
 import { checkBoundedQuota, rateLimit, RateBucket } from '../middleware/rateLimit';
 import { isSafePublicHttpsUrl } from '../utils/urlSecurity';
+import {
+  ALL_HOSTER_DOMAINS,
+  BLACKLISTED_HOSTER_LABEL_RE,
+  IP_AGNOSTIC_HOSTER_DOMAINS,
+  IP_LOCKED_HOSTER_DOMAINS,
+  isAcceptableDirect,
+  isDirectMediaUrl,
+  isKnownHosterUrl,
+  matchesDomainList,
+} from '../utils/directMedia';
+
+export { isAcceptableDirect, isDirectMediaUrl, isKnownHosterUrl };
 import { getSourceBaseUrls } from '../services/anilist.service';
 import { deriveSessionProofKey, hmacSha256Hex, verifyAccessTokenClaims, verifyRequestProof, VerifiedAccessClaims } from './auth.routes';
 import { AppBindings } from '../index';
@@ -26,37 +38,7 @@ function checkUserQuota(buckets: Map<string, RateBucket>, userId: string, maxPer
 const HINT_MAX_AGE_SEC = 12 * 3600;
 const HINT_REFRESH_AFTER_SEC = 20 * 60;
 const HINT_MAX_CANDIDATES = 16;
-const IP_AGNOSTIC_HOSTER_DOMAINS = [
-  'pixeldrain.com', 'pixeldrain.net', 'pixeldrain.lu', 'pdrain.com',
-  'filedon.co', 'odfiles.com', 'r2.dev', 'r2.cloudflarestorage.com', 'animeverse.id', 'animekita.org',
-  'blogger.googleusercontent.com', 'video-downloads.googleusercontent.com', 'odcloud.net', 'buzzheavier.com', 'spyderrock.com',
-  'wibufile.com', 'uqni.net',
-];
-const IP_LOCKED_HOSTER_DOMAINS = [
-  'gofile.io', 'desustream.info', 'desustream.com', 'desustream.net', 'ondesu.com', 'ondesu.cc', 'ondesuh.cc', 'odstream.xyz', 'mp4upload.com',
-  'blogger.com', 'googlevideo.com', 'vidhidepre.com', 'vidhide.com', 'odvidhide.com',
-  'streamruby.com', 'rubyvidhub.com', 'filemoon.sx', 'short.ink',
-  'icefile.web.id',
-];
-const ALL_HOSTER_DOMAINS = [...IP_AGNOSTIC_HOSTER_DOMAINS, ...IP_LOCKED_HOSTER_DOMAINS];
 
-const BLACKLISTED_HOSTER_LABEL_RE =
-  /\b(?:solidfiles|mega|megaup|zippy(?:share)?|acefile|kraken(?:files)?|kfiles|mirrored|terabox|shrinkearn|streamtape|mixdrop|dood(?:stream)?|qiwi|mediafire|kuramadrive|gdrive|google\s*drive|drive\.google|yourupload|berkasdrive|mitedrive|fileditch|racaty|1fichier|send\.now|send\.cm|tusfiles|userscloud|moedesu|nekocloud|ondesuhd|filesim|letsup|desufiles|otakufiles|vikingfile|uptobox|anonfiles|bayfiles|4shared)\b/i;
-
-function matchesDomainList(host: string, domains: readonly string[]): boolean {
-  const h = host.toLowerCase();
-  return domains.some((d) => h === d || h.endsWith('.' + d));
-}
-
-function isPublicHttpsUrl(raw: string): URL | null {
-  return isSafePublicHttpsUrl(raw);
-}
-
-export function isKnownHosterUrl(raw: string): boolean {
-  const u = isSafePublicHttpsUrl(raw);
-  if (!u) return false;
-  return matchesDomainList(u.hostname, ALL_HOSTER_DOMAINS);
-}
 
 export function isPlayableHosterCandidate(hoster: string | undefined, rawUrl: string): boolean {
   if (!isKnownHosterUrl(rawUrl)) return false;
@@ -147,7 +129,7 @@ playRoutes.post('/hint', zValidator('json', hintBodySchema), async (c) => {
   for (const cand of candidates) {
     const dedupKey = `${cand.quality}|${cand.raw_url}`;
     if (!isPlayableHosterCandidate(cand.hoster, cand.raw_url) || seen.has(dedupKey)) continue;
-    const ref = cand.referer && isPublicHttpsUrl(cand.referer) ? cand.referer : '';
+    const ref = cand.referer && isSafePublicHttpsUrl(cand.referer) ? cand.referer : '';
     seen.add(dedupKey);
     clean.push({
       source: cand.source,
@@ -304,44 +286,7 @@ type StoredDirect = {
   is_hls: boolean;
 };
 
-const EMBED_OR_MIRROR_HOST_RE =
-  /(?:^|\.)(?:desustream|odstream|ondesu|ondesuh|otakuwatch|icefile\.web\.id|filemoon|vidhide|streamruby|rubyvidhub|streamwish|mp4upload|otakudesu|ylnime|samehadaku|kuronime|kusonime|blogger\.com|youtube\.com|youtu\.be)/i;
-const EMBED_OR_MIRROR_PATH_RE =
-  /(?:\/embed\/|\/view\/|\/safelink\/|\/dstream\/|\/watch\/|\/series\/|\/anime\/|\/episode\/|\/video\.g(?:$|\?)|\.(?:php|html|htm)(?:$|\?))/i;
 
-export function isDirectMediaUrl(rawUrl: string): boolean {
-  const u = isSafePublicHttpsUrl(rawUrl);
-  if (!u) return false;
-  const host = u.hostname.toLowerCase();
-  const pathname = u.pathname.toLowerCase();
-  if (pathname === '/' || pathname === '') return false;
-  if (EMBED_OR_MIRROR_HOST_RE.test(host)) return false;
-  if (EMBED_OR_MIRROR_PATH_RE.test(pathname)) return false;
-  if (u.searchParams.has('series') || u.searchParams.has('episode')) return false;
-  if (/(?:^|\.)(?:pixeldrain\.(?:com|net|lu)|pdrain\.com)$/i.test(host)) {
-    return /^\/api\/file\/[A-Za-z0-9_-]+/i.test(u.pathname);
-  }
-  if (/(?:^|\.)googlevideo\.com$/i.test(host)) {
-    return /^\/videoplayback/i.test(pathname);
-  }
-  if (!matchesDomainList(host, IP_AGNOSTIC_HOSTER_DOMAINS)) return false;
-  return (
-    /\.(?:mp4|mkv|m3u8|webm)$/i.test(pathname) ||
-    /(?:^|\.)googleusercontent\.com$/i.test(host)
-  );
-}
-
-export function isAcceptableDirect(c: { hoster: string; direct_url: string }): boolean {
-  const hoster = (c.hoster || '').trim();
-  if (
-    hoster &&
-    (BLACKLISTED_HOSTER_LABEL_RE.test(hoster) ||
-      /^(?:embed|ylnimeplayer|odstream|odcdn|ondesu|icefile|filemoon|vidhide|streamruby|mp4upload)\b/i.test(hoster))
-  ) {
-    return false;
-  }
-  return isDirectMediaUrl(c.direct_url);
-}
 
 playRoutes.post('/direct', zValidator('json', directBodySchema), async (c) => {
   const { title, ep, candidates } = c.req.valid('json');
@@ -349,7 +294,7 @@ playRoutes.post('/direct', zValidator('json', directBodySchema), async (c) => {
   const seen = new Set<string>();
   for (const cand of candidates) {
     if (!isAcceptableDirect(cand) || seen.has(cand.direct_url)) continue;
-    const ref = cand.referer && isPublicHttpsUrl(cand.referer) ? cand.referer : '';
+    const ref = cand.referer && isSafePublicHttpsUrl(cand.referer) ? cand.referer : '';
     seen.add(cand.direct_url);
     clean.push({
       source: cand.source,
@@ -794,7 +739,7 @@ playRoutes.get(
     }
 
     const promotedDirect = promoteDirectFromHints(mergedHints, direct);
-    if (promotedDirect.length > 0 || mergedHints.length > 0) {
+    if (promotedDirect.length > 0) {
       const hosterScores: Record<string, number> = {};
       for (const [hoster, st] of globalStats.entries()) {
         hosterScores[hoster] = Math.round(scoreAsnStat(st) * 1000) / 1000;
@@ -803,100 +748,29 @@ playRoutes.get(
         status: 'ok',
         data: {
           direct_candidates: rankByAsn(promotedDirect, q, globalStats),
-          client_extract_candidates: rankByAsn(mergedHints, q, globalStats),
+          client_extract_candidates: [],
           hoster_scores: hosterScores,
           source: direct
             ? 'direct'
-            : promotedDirect.length > 0
-              ? 'promoted_direct'
-              : curatedHosters
-                ? 'curated_hosters'
-                : indexedHosters
-                  ? 'catalog_hosters'
-                  : 'hint',
+            : curatedHosters
+              ? 'curated_hosters'
+              : indexedHosters
+                ? 'catalog_hosters'
+                : 'promoted_direct',
         },
       });
     }
 
-    // 2) Jalur cepat Sibling Episode S3/CDN Interpolation (<650ms) untuk episode yang belum diindeks cron
-    const edgeLive = await resolveSiblingEpisodeOnEdge(rdb, c.env.DB, title, ep, anime_id, c.executionCtx);
-    if (edgeLive.direct.length > 0 || edgeLive.hints.length > 0) {
-      const hosterScores: Record<string, number> = {};
-      for (const [hoster, st] of globalStats.entries()) {
-        hosterScores[hoster] = Math.round(scoreAsnStat(st) * 1000) / 1000;
-      }
-      return c.json({
-        status: 'ok',
-        data: {
-          direct_candidates: rankByAsn(edgeLive.direct, q, globalStats),
-          client_extract_candidates: rankByAsn(edgeLive.hints, q, globalStats),
-          hoster_scores: hosterScores,
-          source: 'edge_sibling_s3',
-        },
-      });
-    }
-
-    const handlerBase = getCfHandlerBaseUrl(c.env);
-    if (!handlerBase) {
-      c.header('X-Milkglass-ShortCache', '20');
-      return c.json({ status: 'ok', data: { direct_candidates: [], client_extract_candidates: [] } });
-    }
-
-    const [sourceMap, orderRow] = await Promise.all([
-      getSourceBaseUrls(rdb),
-      rdb
-        .prepare("SELECT value FROM app_config WHERE key = 'source_cascade_order' LIMIT 1")
-        .first<{ value?: string }>()
-        .catch(() => null),
-    ]);
-    const cascadeOrder = parseSourceCascadeOrder(orderRow?.value);
-    const params = new URLSearchParams({
-      title,
-      ep: String(ep),
-      quality: q,
-      order: cascadeOrder.join(','),
+    // Farmed-Only Mode: app hanya menggunakan Media URL murni yang sudah disediakan farmer di D1.
+    c.header('X-Milkglass-ShortCache', '20');
+    return c.json({
+      status: 'ok',
+      data: {
+        direct_candidates: [],
+        client_extract_candidates: [],
+        source: 'farmed_only_miss',
+      },
     });
-    if (sourceMap.ylnime) params.set('ylnime', sourceMap.ylnime);
-    if (sourceMap.otakudesu) params.set('otakudesu', sourceMap.otakudesu);
-
-    const headers = buildCfHandlerHeaders(c.env);
-
-    try {
-      const upstream = await fetch(`${handlerBase}/resolve?${params.toString()}`, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(3_200),
-      });
-      if (!upstream.ok) {
-        c.header('X-Milkglass-NoCache', '1');
-        return c.json(
-          { status: 'error', message: `Server resolver gagal (HTTP ${upstream.status}).` },
-          502
-        );
-      }
-      const data = (await upstream.json()) as {
-        direct_candidates?: Array<{ hoster?: string; direct_url?: string }>;
-        client_extract_candidates?: unknown[];
-      };
-      if (Array.isArray(data?.direct_candidates)) {
-        data.direct_candidates = data.direct_candidates.filter(
-          (cand) =>
-            cand &&
-            typeof cand.direct_url === 'string' &&
-            isAcceptableDirect({ hoster: cand.hoster || '', direct_url: cand.direct_url })
-        );
-      }
-      const hasDirect = Array.isArray(data?.direct_candidates) && data.direct_candidates.length > 0;
-      const hasClient =
-        Array.isArray(data?.client_extract_candidates) && data.client_extract_candidates.length > 0;
-      if (!hasDirect && !hasClient) {
-        c.header('X-Milkglass-NoCache', '1');
-      }
-      return c.json({ status: 'ok', data });
-    } catch {
-      c.header('X-Milkglass-NoCache', '1');
-      return c.json({ status: 'error', message: 'Server resolver tidak dapat dijangkau.' }, 504);
-    }
   }
 );
 
@@ -1382,16 +1256,10 @@ playRoutes.post(
         const promotedDirect = promoteDirectFromHints(mergedHints, direct);
         results[key] = {
           direct_candidates: rankByAsn(promotedDirect, item.q, globalStats),
-          client_extract_candidates: rankByAsn(mergedHints, item.q, globalStats),
-          source: direct
-            ? 'direct'
-            : promotedDirect.length > 0
-              ? 'promoted_direct'
-              : indexedHosters
-                ? 'catalog_hosters'
-                : hinted
-                  ? 'hint'
-                  : 'miss',
+          client_extract_candidates: [],
+          source: promotedDirect.length > 0
+            ? (direct ? 'direct' : indexedHosters ? 'catalog_hosters' : 'promoted_direct')
+            : 'farmed_only_miss',
         };
       })
     );

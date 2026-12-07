@@ -54,6 +54,48 @@ export function unwrapShortenerUrl(rawUrl) {
   return s;
 }
 
+export function normalizeDirectHosterUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  const pd = s.match(/^https?:\/\/(?:www\.)?(?:pixeldrain\.(?:com|net|lu)|pdrain\.com)\/u\/([A-Za-z0-9_-]+)/i);
+  if (pd) return `https://pixeldrain.com/api/file/${pd[1]}`;
+  return s;
+}
+
+const FARMER_EMBED_OR_MIRROR_HOST_RE =
+  /(?:^|\.)(?:desustream|odstream|ondesu|ondesuh|otakuwatch|icefile\.web\.id|filemoon|vidhide|streamruby|rubyvidhub|streamwish|mp4upload|otakudesu|ylnime|samehadaku|kuronime|kusonime|blogger\.com|youtube\.com|youtu\.be)/i;
+const FARMER_EMBED_OR_MIRROR_PATH_RE =
+  /(?:\/embed\/|\/view\/|\/safelink\/|\/dstream\/|\/watch\/|\/series\/|\/anime\/|\/episode\/|\/video\.g(?:$|\?)|\.(?:php|html|htm)(?:$|\?))/i;
+
+export function isAcceptableFarmerMediaUrl(hosterLabel, rawUrl) {
+  const h = String(hosterLabel || '').trim();
+  if (/^(?:embed|ylnimeplayer|odstream|odcdn|ondesu|icefile|filemoon|vidhide|streamruby|mp4upload)\b/i.test(h)) {
+    return false;
+  }
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  const pathname = u.pathname.toLowerCase();
+  if (pathname === '/' || pathname === '') return false;
+  if (FARMER_EMBED_OR_MIRROR_HOST_RE.test(host)) return false;
+  if (FARMER_EMBED_OR_MIRROR_PATH_RE.test(pathname)) return false;
+  if (u.searchParams.has('series') || u.searchParams.has('episode')) return false;
+  if (/(?:^|\.)(?:pixeldrain\.(?:com|net|lu)|pdrain\.com)$/i.test(host)) {
+    return /^\/api\/file\/[A-Za-z0-9_-]+/i.test(u.pathname);
+  }
+  if (/(?:^|\.)googlevideo\.com$/i.test(host)) {
+    return /^\/videoplayback/i.test(pathname);
+  }
+  return (
+    /\.(?:mp4|mkv|m3u8|webm)$/i.test(pathname) ||
+    /(?:^|\.)googleusercontent\.com$/i.test(host)
+  );
+}
+
 export function parseTitleMeta(raw) {
   const cleaned = String(raw || '')
     .normalize('NFKD')
@@ -394,7 +436,7 @@ export function parseEpisodeHostersFromHtml(html, pageUrl, provider = 'otakudesu
       const parsedStreams = JSON.parse(ylStreamsMatch[1]);
       if (Array.isArray(parsedStreams)) {
         for (const item of parsedStreams) {
-          const vUrl = String(item?.link || '').trim().replace(/&amp;/g, '&').replace(/ /g, '%20');
+          const vUrl = normalizeDirectHosterUrl(String(item?.link || '').trim().replace(/&amp;/g, '&').replace(/ /g, '%20'));
           if (!/^https?:\/\//i.test(vUrl)) continue;
           const isPd = vUrl.toLowerCase().includes('pixeldrain.');
           const hostName = isPd ? 'Pixeldrain' : (vUrl.toLowerCase().includes('animekita.') ? 'AnimeKita' : 'Animeverse');
@@ -442,7 +484,7 @@ export function parseEpisodeHostersFromHtml(html, pageUrl, provider = 'otakudesu
   const videoSrcRe = /(?:(?:src|data-src|data-video|data-url)\s*=\s*|["'](?:file|src|url|video_url|stream_url)["']\s*:\s*)["'](https?:\/\/(?:[^"']+\.(?:mp4|m3u8)[^"']*|(?:www\.)?pixeldrain\.(?:com|lu)\/(?:u|api\/file)\/[^"']+))["']/gi;
   let vm;
   while ((vm = videoSrcRe.exec(html)) !== null) {
-    const vUrl = vm[1].trim().replace(/&amp;/g, '&');
+    const vUrl = normalizeDirectHosterUrl(vm[1].trim().replace(/&amp;/g, '&'));
     if (isBlacklistedUrl('YLnimeVideo', vUrl)) continue;
     const q = parseQuality(vUrl) || parseQuality(pageUrl) || '720p';
     const dk = `${q}|${vUrl}`;
@@ -451,7 +493,7 @@ export function parseEpisodeHostersFromHtml(html, pageUrl, provider = 'otakudesu
     results.push({
       url: vUrl,
       quality: q,
-      hoster: 'Animeverse',
+      hoster: vUrl.toLowerCase().includes('pixeldrain.') ? 'Pixeldrain' : 'Animeverse',
       provider,
       container: vUrl.toLowerCase().includes('.m3u8') ? 'hls' : 'mp4',
       referer: pageUrl,
@@ -503,7 +545,7 @@ export function parseEpisodeHostersFromHtml(html, pageUrl, provider = 'otakudesu
     let linkMatch;
     while ((linkMatch = linkRe.exec(rowHtml)) !== null) {
       const rawHref = linkMatch[1].trim().replace(/&amp;/g, '&');
-      const href = unwrapShortenerUrl(rawHref);
+      const href = normalizeDirectHosterUrl(unwrapShortenerUrl(rawHref));
       const label = linkMatch[2].replace(/<[^>]+>/g, '').trim() || 'Hoster';
       if (isBlacklistedUrl(label, href)) continue;
       const dedupKey = `${quality}|${href}`;
@@ -520,17 +562,17 @@ export function parseEpisodeHostersFromHtml(html, pageUrl, provider = 'otakudesu
     }
   }
 
-  if (!results.some((r) => !r.isEmbed)) {
+  if (!hasCompleteResolutionSet(results)) {
     const anyLinkRe = /<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     let m;
     while ((m = anyLinkRe.exec(html)) !== null) {
       const rawHref = m[1].trim().replace(/&amp;/g, '&');
-      const href = unwrapShortenerUrl(rawHref);
+      const href = normalizeDirectHosterUrl(unwrapShortenerUrl(rawHref));
       const label = m[2].replace(/<[^>]+>/g, '').trim() || 'Hoster';
       if (isBlacklistedUrl(label, href)) continue;
       if (!isKnownHoster(href)) continue;
       const beforeCtx = html.slice(Math.max(0, m.index - 220), m.index).replace(/<[^>]+>/g, ' ');
-      const quality = parseQuality(`${label} ${href} ${beforeCtx}`) || parseQuality(pageUrl) || '720p';
+      const quality = parseQuality(label) || parseQuality(href) || parseQuality(beforeCtx) || parseQuality(pageUrl) || '720p';
       const dedupKey = `${quality}|${href}`;
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
@@ -990,7 +1032,8 @@ async function main() {
           if (hasCompleteResolutionSet(currentForEp) && currentForEp.length >= 4) return;
           try {
             const epHtml = await fetchText(epItem.url, usedUrl, 15000);
-            let hosters = parseEpisodeHostersFromHtml(epHtml, epItem.url, source.provider);
+            let hosters = parseEpisodeHostersFromHtml(epHtml, epItem.url, source.provider)
+              .filter((h) => isAcceptableFarmerMediaUrl(h.hoster, h.url));
             if (source.provider === 'ylnime' && epItem.url.startsWith('http')) {
               const coveredQ = new Set([...currentForEp, ...hosters].map((h) => h.quality));
               const missingResos = REQUIRED_RESOLUTIONS.filter((r) => !coveredQ.has(r));
@@ -1001,10 +1044,12 @@ async function main() {
                   missingResos.map(async (reso) => {
                     const rUrl = `${baseEpUrl}${sep}reso=${reso}`;
                     const rHtml = await fetchText(rUrl, usedUrl, 10000);
-                    return parseEpisodeHostersFromHtml(rHtml, rUrl, source.provider).map((h) => ({
-                      ...h,
-                      quality: h.quality || reso,
-                    }));
+                    return parseEpisodeHostersFromHtml(rHtml, rUrl, source.provider)
+                      .map((h) => ({
+                        ...h,
+                        quality: h.quality || reso,
+                      }))
+                      .filter((h) => isAcceptableFarmerMediaUrl(h.hoster, h.url));
                   })
                 );
                 for (const er of extraResults) {
@@ -1012,21 +1057,6 @@ async function main() {
                   hosters = mergeEpisodeHostersBalanced(hosters, er.value);
                 }
               }
-            }
-            if (hosters.length === 0 && source.provider === 'ylnime' && epItem.url.startsWith('http')) {
-              const no1080 = /1080p tidak tersedia/i.test(epHtml);
-              const playerUrl =
-                no1080 && !/reso=/i.test(epItem.url)
-                  ? `${epItem.url}${epItem.url.includes('?') ? '&' : '?'}reso=720p`
-                  : epItem.url;
-              hosters.push({
-                url: playerUrl,
-                quality: '720p',
-                hoster: 'YLnimePlayer',
-                provider: 'ylnime',
-                container: 'mp4',
-                referer: usedUrl,
-              });
             }
             if (hosters.length > 0) {
               epHostersMap.set(epItem.ep, mergeEpisodeHostersBalanced(epHostersMap.get(epItem.ep) || [], hosters));
