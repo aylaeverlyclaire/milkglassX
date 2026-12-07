@@ -305,33 +305,41 @@ type StoredDirect = {
 };
 
 const EMBED_OR_MIRROR_HOST_RE =
-  /(?:^|\.)(?:desustream|odstream|ondesu|ondesuh|otakuwatch|icefile\.web\.id|filemoon|vidhide|streamruby|rubyvidhub|streamwish|mp4upload|otakudesu|ylnime|blogger\.com|youtube\.com|youtu\.be)/i;
+  /(?:^|\.)(?:desustream|odstream|ondesu|ondesuh|otakuwatch|icefile\.web\.id|filemoon|vidhide|streamruby|rubyvidhub|streamwish|mp4upload|otakudesu|ylnime|samehadaku|kuronime|kusonime|blogger\.com|youtube\.com|youtu\.be)/i;
 const EMBED_OR_MIRROR_PATH_RE =
-  /(?:\/embed\/|\/view\/|\/safelink\/|\/dstream\/|\/video\.g(?:$|\?)|\.(?:php|html|htm)(?:$|\?))/i;
+  /(?:\/embed\/|\/view\/|\/safelink\/|\/dstream\/|\/watch\/|\/series\/|\/anime\/|\/episode\/|\/video\.g(?:$|\?)|\.(?:php|html|htm)(?:$|\?))/i;
 
 export function isDirectMediaUrl(rawUrl: string): boolean {
   const u = isSafePublicHttpsUrl(rawUrl);
   if (!u) return false;
   const host = u.hostname.toLowerCase();
   const pathname = u.pathname.toLowerCase();
+  if (pathname === '/' || pathname === '') return false;
   if (EMBED_OR_MIRROR_HOST_RE.test(host)) return false;
   if (EMBED_OR_MIRROR_PATH_RE.test(pathname)) return false;
+  if (u.searchParams.has('series') || u.searchParams.has('episode')) return false;
   if (/(?:^|\.)(?:pixeldrain\.(?:com|net|lu)|pdrain\.com)$/i.test(host)) {
     return /^\/api\/file\/[A-Za-z0-9_-]+/i.test(u.pathname);
   }
-  if (/(?:^|\.)(?:gofile\.io|filedon\.co|buzzheavier\.com)$/i.test(host)) {
-    return /\.(?:mp4|mkv|m3u8|webm)$/i.test(pathname);
+  if (/(?:^|\.)googlevideo\.com$/i.test(host)) {
+    return /^\/videoplayback/i.test(pathname);
   }
   if (!matchesDomainList(host, IP_AGNOSTIC_HOSTER_DOMAINS)) return false;
   return (
     /\.(?:mp4|mkv|m3u8|webm)$/i.test(pathname) ||
-    /(?:^|\.)(?:r2\.dev|r2\.cloudflarestorage\.com|animeverse\.id|animekita\.org|googleusercontent\.com)$/i.test(host)
+    /(?:^|\.)googleusercontent\.com$/i.test(host)
   );
 }
 
 export function isAcceptableDirect(c: { hoster: string; direct_url: string }): boolean {
   const hoster = (c.hoster || '').trim();
-  if (hoster && (BLACKLISTED_HOSTER_LABEL_RE.test(hoster) || /^embed\b/i.test(hoster))) return false;
+  if (
+    hoster &&
+    (BLACKLISTED_HOSTER_LABEL_RE.test(hoster) ||
+      /^(?:embed|ylnimeplayer|odstream|odcdn|ondesu|icefile|filemoon|vidhide|streamruby|mp4upload)\b/i.test(hoster))
+  ) {
+    return false;
+  }
   return isDirectMediaUrl(c.direct_url);
 }
 
@@ -867,9 +875,17 @@ playRoutes.get(
         );
       }
       const data = (await upstream.json()) as {
-        direct_candidates?: unknown[];
+        direct_candidates?: Array<{ hoster?: string; direct_url?: string }>;
         client_extract_candidates?: unknown[];
       };
+      if (Array.isArray(data?.direct_candidates)) {
+        data.direct_candidates = data.direct_candidates.filter(
+          (cand) =>
+            cand &&
+            typeof cand.direct_url === 'string' &&
+            isAcceptableDirect({ hoster: cand.hoster || '', direct_url: cand.direct_url })
+        );
+      }
       const hasDirect = Array.isArray(data?.direct_candidates) && data.direct_candidates.length > 0;
       const hasClient =
         Array.isArray(data?.client_extract_candidates) && data.client_extract_candidates.length > 0;
