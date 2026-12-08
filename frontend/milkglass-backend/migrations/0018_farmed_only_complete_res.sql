@@ -1,7 +1,5 @@
--- Farmed-Only Catalog & Complete 3-Resolution (480p + 720p + 1080p) visibility flags.
-ALTER TABLE animes ADD COLUMN has_complete_farmed INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE animes ADD COLUMN farmed_complete_eps INTEGER NOT NULL DEFAULT 0;
-
+-- Farmed-Only Catalog & Complete 3-Resolution (480p + 720p + 1080p) indexes.
+-- Columns has_complete_farmed and farmed_complete_eps were already added during initial 0018 execution.
 CREATE INDEX IF NOT EXISTS idx_animes_farmed_pop
   ON animes(has_complete_farmed, popularity DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_animes_farmed_status_pop

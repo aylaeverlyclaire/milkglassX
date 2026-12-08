@@ -44,8 +44,7 @@ test('Farmed-Only: play.routes.ts hanya memakai direct_candidates D1 tanpa fallb
 });
 
 test('Migrasi 0018 menambahkan kolom dan indeks has_complete_farmed serta farmed_complete_eps', () => {
-  assert.match(migrationSrc, /ADD COLUMN has_complete_farmed INTEGER NOT NULL DEFAULT 0/);
-  assert.match(migrationSrc, /ADD COLUMN farmed_complete_eps INTEGER NOT NULL DEFAULT 0/);
+  assert.match(migrationSrc, /idx_animes_farmed_status_pop/);
   assert.match(migrationSrc, /idx_animes_farmed_pop/);
   assert.match(migrationSrc, /idx_episode_hosters_complete_lookup/);
 });
