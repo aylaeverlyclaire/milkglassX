@@ -8,7 +8,7 @@ on:
         default: "4800"
       max_eps:
         description: "Jumlah maksimum episode per anime (selalu termasuk Ep 1..N awal + terbaru)"
-        default: "8"
+        default: "500"
   push:
     branches: [main]
     paths:
@@ -68,7 +68,8 @@ jobs:
           ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
           CF_HANDLER_URL: http://127.0.0.1:8000
           MAX_ANIMES: ${{ github.event.inputs.max_animes || '4800' }}
-          MAX_EPS_PER_ANIME: ${{ github.event.inputs.max_eps || '8' }}
+          MAX_EPS_PER_ANIME: ${{ github.event.inputs.max_eps || '500' }}
+          EP_CONCURRENCY: "5"
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_TOTAL: "6"
           CONCURRENCY: "8"
