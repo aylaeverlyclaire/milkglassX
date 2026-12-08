@@ -25,8 +25,10 @@ const EXCLUDED_ID_FILTER =
   CURATED_EXCLUDED_IDS_SQL_LIST.length > 0 ? ` AND id NOT IN (${CURATED_EXCLUDED_IDS_SQL_LIST})` : '';
 const EXCLUDED_ID_FILTER_A =
   CURATED_EXCLUDED_IDS_SQL_LIST.length > 0 ? ` AND a.id NOT IN (${CURATED_EXCLUDED_IDS_SQL_LIST})` : '';
-const CATALOG_SOURCE_FILTER = `(has_live_source = 1 AND has_complete_farmed = 1 AND episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER} AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%'))`;
-const CATALOG_SOURCE_FILTER_A = `(a.has_live_source = 1 AND a.has_complete_farmed = 1 AND a.episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER_A} AND (a.source_urls_json LIKE '%"ylnime"%' OR a.source_urls_json LIKE '%"otakudesu"%'))`;
+const COMPLETE_FARMED_EXISTS = `EXISTS (SELECT 1 FROM episode_hosters eh WHERE eh.anime_id = animes.id AND eh.is_live = 1 AND eh.quality IN ('480p', '720p', '1080p') GROUP BY eh.episode_number HAVING COUNT(DISTINCT eh.quality) = 3)`;
+const COMPLETE_FARMED_EXISTS_A = `EXISTS (SELECT 1 FROM episode_hosters eh WHERE eh.anime_id = a.id AND eh.is_live = 1 AND eh.quality IN ('480p', '720p', '1080p') GROUP BY eh.episode_number HAVING COUNT(DISTINCT eh.quality) = 3)`;
+const CATALOG_SOURCE_FILTER = `(has_live_source = 1 AND ${COMPLETE_FARMED_EXISTS} AND episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER} AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%'))`;
+const CATALOG_SOURCE_FILTER_A = `(a.has_live_source = 1 AND ${COMPLETE_FARMED_EXISTS_A} AND a.episodes_total <= ${MAX_ALLOWED_EPISODES}${EXCLUDED_ID_FILTER_A} AND (a.source_urls_json LIKE '%"ylnime"%' OR a.source_urls_json LIKE '%"otakudesu"%'))`;
 
 const DEFAULT_ENGINE_RULES = {
   otakudesu: { search_path: '/?s={q}&post_type=anime', selectors: { search_item: 'ul.chivsrc > li', search_link: 'h2 > a[href]', episode_box: 'div.episodelist', episode_link: 'ul li a[href]', download_block: 'div.download ul', download_row: 'li', quality_text: 'strong', size_text: 'i', hoster_link: 'a[href]', ajax_nonce_action: 'aa1208d27f29ca340c92c66d1926f13f', ajax_mirror_action: '2a3505c93b0035d3f455df82bf976b84' } },

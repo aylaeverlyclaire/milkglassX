@@ -14,23 +14,21 @@ const migrationSrc = fs.readFileSync(
 );
 
 test('Farmed-Only: catalog.routes.ts hanya menampilkan anime dan episode dengan 3 resolusi lengkap', () => {
-  assert.match(catalogSrc, /CATALOG_SOURCE_FILTER\s*=.*has_complete_farmed\s*=\s*1/);
-  assert.match(catalogSrc, /CATALOG_SOURCE_FILTER_A\s*=.*a\.has_complete_farmed\s*=\s*1/);
+  assert.match(catalogSrc, /COMPLETE_FARMED_EXISTS/);
+  assert.match(catalogSrc, /CATALOG_SOURCE_FILTER\s*=.*COMPLETE_FARMED_EXISTS/);
+  assert.match(catalogSrc, /CATALOG_SOURCE_FILTER_A\s*=.*COMPLETE_FARMED_EXISTS_A/);
   assert.match(catalogSrc, /quality IN \('480p', '720p', '1080p'\)/);
-  assert.match(catalogSrc, /HAVING COUNT\(DISTINCT quality\) = 3/);
+  assert.match(catalogSrc, /HAVING COUNT\(DISTINCT.*quality\) = 3/);
 });
 
 test('Farmed-Only: ingest.routes.ts memvalidasi Media URL murni & mempertahankan jelajah penuh untuk farmer', () => {
   assert.match(ingestSrc, /import\s*\{\s*isAcceptableDirect\s*\}\s*from\s*'\.\.\/utils\/directMedia'/);
   assert.match(ingestSrc, /isAcceptableDirect\(\{\s*hoster:\s*h\.hoster,\s*direct_url:\s*h\.url\s*\}\)/);
-  assert.match(ingestSrc, /farmed_complete_eps\s*=/);
-  assert.match(ingestSrc, /has_complete_farmed\s*=/);
-  // Farmer catalog-list tidak boleh terfilter oleh has_complete_farmed
   const catalogListBlock = ingestSrc.slice(
     ingestSrc.indexOf("ingestRoutes.get('/catalog-list'"),
     ingestSrc.indexOf('const syncHostersSchema')
   );
-  assert.equal(/has_complete_farmed\s*=\s*1/.test(catalogListBlock), false);
+  assert.equal(/COMPLETE_FARMED_EXISTS/.test(catalogListBlock), false);
 });
 
 test('Farmed-Only: play.routes.ts hanya memakai direct_candidates D1 tanpa fallback scraping live', () => {
@@ -43,8 +41,7 @@ test('Farmed-Only: play.routes.ts hanya memakai direct_candidates D1 tanpa fallb
   assert.equal(/resolveSiblingEpisodeOnEdge/.test(getResolveBlock), false);
 });
 
-test('Migrasi 0018 menambahkan kolom dan indeks has_complete_farmed serta farmed_complete_eps', () => {
-  assert.match(migrationSrc, /idx_animes_farmed_status_pop/);
-  assert.match(migrationSrc, /idx_animes_farmed_pop/);
+test('Migrasi 0018 membuat indeks komposit lookup 3 resolusi pada episode_hosters', () => {
   assert.match(migrationSrc, /idx_episode_hosters_complete_lookup/);
+  assert.match(migrationSrc, /ON episode_hosters\(anime_id, is_live, quality, episode_number\)/);
 });

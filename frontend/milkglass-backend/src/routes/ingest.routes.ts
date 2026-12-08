@@ -573,26 +573,6 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
          SET has_live_source = CASE WHEN ?2 > ${MAX_ALLOWED_EPISODES} THEN 0 ELSE 1 END,
              episodes_total = CASE WHEN ?2 > episodes_total THEN ?2 ELSE episodes_total END,
              status = CASE WHEN ?3 = 1 THEN 2 ELSE status END,
-             farmed_complete_eps = COALESCE((
-               SELECT COUNT(*) FROM (
-                 SELECT eh.episode_number
-                 FROM episode_hosters eh
-                 WHERE eh.anime_id = ?1
-                   AND eh.is_live = 1
-                   AND eh.quality IN ('480p', '720p', '1080p')
-                 GROUP BY eh.episode_number
-                 HAVING COUNT(DISTINCT eh.quality) = 3
-               )
-             ), 0),
-             has_complete_farmed = CASE WHEN ?2 <= ${MAX_ALLOWED_EPISODES} AND EXISTS (
-               SELECT 1
-               FROM episode_hosters eh
-               WHERE eh.anime_id = ?1
-                 AND eh.is_live = 1
-                 AND eh.quality IN ('480p', '720p', '1080p')
-               GROUP BY eh.episode_number
-               HAVING COUNT(DISTINCT eh.quality) = 3
-             ) THEN 1 ELSE 0 END,
              updated_at = ?4
          WHERE id = ?1
            AND (source_urls_json LIKE '%"ylnime"%' OR source_urls_json LIKE '%"otakudesu"%')`
@@ -605,10 +585,8 @@ ingestRoutes.post('/sync-hosters', zValidator('json', syncHostersSchema), async 
     try {
       await c.env.DB.prepare(
         `UPDATE animes
-         SET has_live_source = 0,
-             has_complete_farmed = 0,
-             farmed_complete_eps = 0
-         WHERE (has_live_source != 0 OR has_complete_farmed != 0)
+         SET has_live_source = 0
+         WHERE has_live_source != 0
            AND (episodes_total > ${MAX_ALLOWED_EPISODES}
              OR source_urls_json IS NULL
              OR (source_urls_json NOT LIKE '%"ylnime"%' AND source_urls_json NOT LIKE '%"otakudesu"%'))`
