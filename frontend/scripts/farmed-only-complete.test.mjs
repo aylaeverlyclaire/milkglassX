@@ -47,5 +47,5 @@ test('Migrasi 0018 menambahkan kolom dan indeks has_complete_farmed serta farmed
   assert.match(migrationSrc, /ADD COLUMN has_complete_farmed INTEGER NOT NULL DEFAULT 0/);
   assert.match(migrationSrc, /ADD COLUMN farmed_complete_eps INTEGER NOT NULL DEFAULT 0/);
   assert.match(migrationSrc, /idx_animes_farmed_pop/);
-  assert.match(migrationSrc, /eh3\.quality = '1080p'/);
+  assert.match(migrationSrc, /idx_episode_hosters_complete_lookup/);
 });
