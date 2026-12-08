@@ -854,6 +854,10 @@ async function main() {
   const ylBase = (sourcesMap.get('ylnime') || 'https://ylnime.com').replace(/\/+$/, '');
   const otakuBase = (sourcesMap.get('otakudesu') || 'https://otakudesu.blog').replace(/\/+$/, '');
 
+  if (shardTotal > 1 && shardIndex > 0) {
+    await new Promise((r) => setTimeout(r, shardIndex * 2500));
+  }
+
   // Katalog eksklusif YLnime & Otakudesu saja.
   const providerIndices = [];
   const [ylRes, otakuRes] = await Promise.allSettled([
@@ -865,7 +869,7 @@ async function main() {
         const settled = await Promise.allSettled(
           letters.slice(i, i + 6).map((ch) => {
             const u = ch ? `${ylBase}/anime-list.php?l=${ch}` : `${ylBase}/anime-list.php`;
-            return fetchText(u, `${ylBase}/`, 20000).then((h) => parseYlnimeAnimeList(h, ylBase));
+            return fetchText(u, `${ylBase}/`, 30000).then((h) => parseYlnimeAnimeList(h, ylBase));
           })
         );
         for (const r of settled) {
@@ -877,7 +881,7 @@ async function main() {
       }
       return all;
     })(),
-    fetchText(`${otakuBase}/anime-list/`, `${otakuBase}/`, 20000).then(parseOtakudesuAnimeList),
+    fetchText(`${otakuBase}/anime-list/`, `${otakuBase}/`, 35000).then(parseOtakudesuAnimeList),
   ]);
 
   const orderedProviderResults = [
@@ -893,7 +897,8 @@ async function main() {
     }
   }
 
-  if (providerIndices.length === 0) {
+  const hasExistingSourceUrls = catalog.some((a) => Boolean(a?.source_urls_json || a?.source_urls));
+  if (providerIndices.length === 0 && !hasExistingSourceUrls) {
     throw new Error('Tidak ada satu pun provider sumber anime yang dapat diakses.');
   }
 
