@@ -759,6 +759,22 @@ export function selectEpisodesToIndex(episodes, maxEps) {
   return picked;
 }
 
+let activeCfSlots = 0;
+const cfWaiters = [];
+async function acquireCfSlot() {
+  if (activeCfSlots < 2) {
+    activeCfSlots++;
+    return;
+  }
+  await new Promise((resolve) => cfWaiters.push(resolve));
+  activeCfSlots++;
+}
+function releaseCfSlot() {
+  activeCfSlots = Math.max(0, activeCfSlots - 1);
+  const next = cfWaiters.shift();
+  if (next) next();
+}
+
 async function fetchText(url, referer = '', timeoutMs = 15000) {
   const headers = {
     'User-Agent': USER_AGENT,
@@ -778,15 +794,20 @@ async function fetchText(url, referer = '', timeoutMs = 15000) {
 
   const cfHandler = (process.env.CF_HANDLER_URL || '').trim().replace(/\/+$/, '');
   if (!cfHandler) throw new Error(`Blocked fetching ${url}`);
-  const cfHeaders = { 'User-Agent': USER_AGENT, Accept: 'text/html,*/*' };
-  const cfToken = (process.env.CF_HANDLER_TOKEN || '').trim();
-  if (cfToken) cfHeaders['x-auth-token'] = cfToken;
-  const proxyRes = await fetch(`${cfHandler}/fetch?url=${encodeURIComponent(url)}`, {
-    headers: cfHeaders,
-    signal: AbortSignal.timeout(timeoutMs + 10000),
-  });
-  if (!proxyRes.ok) throw new Error(`CF_HANDLER HTTP ${proxyRes.status} for ${url}`);
-  return proxyRes.text();
+  await acquireCfSlot();
+  try {
+    const cfHeaders = { 'User-Agent': USER_AGENT, Accept: 'text/html,*/*' };
+    const cfToken = (process.env.CF_HANDLER_TOKEN || '').trim();
+    if (cfToken) cfHeaders['x-auth-token'] = cfToken;
+    const proxyRes = await fetch(`${cfHandler}/fetch?url=${encodeURIComponent(url)}`, {
+      headers: cfHeaders,
+      signal: AbortSignal.timeout(Math.min(18000, timeoutMs + 5000)),
+    });
+    if (!proxyRes.ok) throw new Error(`CF_HANDLER HTTP ${proxyRes.status} for ${url}`);
+    return await proxyRes.text();
+  } finally {
+    releaseCfSlot();
+  }
 }
 
 async function fetchJson(url, headers = {}, timeoutMs = 20000) {
@@ -827,8 +848,8 @@ async function main() {
   const defaultMaxEps = '500';
   const maxAnimes = Math.max(1, Number.parseInt(process.env.MAX_ANIMES || defaultMaxAnimes, 10) || 100);
   const maxEps = Math.max(1, Number.parseInt(process.env.MAX_EPS_PER_ANIME || defaultMaxEps, 10) || 500);
-  const concurrency = Math.max(1, Math.min(12, Number.parseInt(process.env.CONCURRENCY || '6', 10) || 6));
-  const epConcurrency = Math.max(1, Math.min(8, Number.parseInt(process.env.EP_CONCURRENCY || '5', 10) || 5));
+  const concurrency = Math.max(1, Math.min(3, Number.parseInt(process.env.CONCURRENCY || '3', 10) || 3));
+  const epConcurrency = Math.max(1, Math.min(3, Number.parseInt(process.env.EP_CONCURRENCY || '3', 10) || 3));
 
   console.log(`Fetching catalog list from ${workerUrl} (maxAnimes=${maxAnimes}, maxEps=${maxEps}, popularOnly=${popularOnly})...`);
   const [catJson, srcJson] = await Promise.all([
@@ -1107,7 +1128,7 @@ async function main() {
       if (exportFile) exportedEntries.push(payloadItem);
       batchBuffer.push(payloadItem);
       const bufferedEps = batchBuffer.reduce((sum, it) => sum + (it.episodes?.length || 0), 0);
-      if (batchBuffer.length >= 6 || bufferedEps >= 100) {
+      if (batchBuffer.length >= 2 || bufferedEps >= 20) {
         await flushBatch(false);
       }
     }
